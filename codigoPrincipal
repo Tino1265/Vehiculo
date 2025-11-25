@@ -1,0 +1,82 @@
+/*
+ * sensorDistancia.c
+ */
+#define F_CPU 16000000L
+#include <avr/interrupt.h>
+#include <util/delay.h>
+#include <stdio.h>
+#include "uart.h"
+#include "conf.h"
+
+#define TRIGGER PD7
+
+volatile uint16_t inicio = 0;
+volatile uint16_t fin = 0;
+volatile uint8_t etapa = 0;     // 0 = listo para iniciar, 1 = midiendo, 2 = terminado
+volatile uint8_t readyToMeasure = 1;
+
+ISR(INT0_vect) {
+    if (PIND & (1 << PD2)) {
+        inicio = TCNT1;
+        etapa = 1;
+    } else {
+        fin = TCNT1;
+        etapa = 2;
+    }
+}
+
+void enviar_trigger() {
+    PORTD &= ~(1 << TRIGGER);
+    _delay_us(2);
+    PORTD |= (1 << TRIGGER);
+    _delay_us(10);
+    PORTD &= ~(1 << TRIGGER);
+}
+
+int main() {
+
+    confPin('D',7,1); // trigger
+    confPin('D',2,0); // echo
+
+    EICRA |= (1 << ISC00);  // INT0 en cualquier cambio
+    EIMSK |= (1 << INT0);
+
+    TCCR1A = 0;
+    TCCR1B = (1 << CS11);   // prescaler 8 ? 0.5 µs por tick
+
+    sei();
+    UART_init();
+
+    char buffer[20];
+    uint16_t ticks;
+    float distancia;
+
+    while(1) {
+
+        // 1. Si estamos listos para medir, enviar trigger
+        if (readyToMeasure && etapa == 0) {
+            enviar_trigger();
+            TCNT1 = 0;
+            readyToMeasure = 0;  // bloquea nuevos triggers hasta terminar
+        }
+
+        // 2. Si la distancia se completó (interrupción puso etapa=2)
+        if (etapa == 2) {
+            ticks = fin - inicio;
+            float tiempo_us = ticks * 0.5;
+            distancia = tiempo_us / 58.0;
+
+            dtostrf(distancia, 6, 2, buffer);
+            UART_string("Distancia: ");
+            UART_string(buffer);
+            UART_string(" cm\r\n");
+
+            etapa = 0;           // reiniciar para la siguiente medición
+            readyToMeasure = 1;  // permitir nuevo trigger
+            _delay_ms(50);       // tiempo mínimo del HC-SR04
+        }
+
+        // --- AQUÍ puedes correr todo tu programa sin bloqueos ---
+        // movimiento, PWM, Bluetooth, etc.
+    }
+}
